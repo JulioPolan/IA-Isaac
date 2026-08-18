@@ -11,7 +11,6 @@ class IsaacEnv(gym.Env):
     def __init__(self):
         super(IsaacEnv, self).__init__()
 
-        # 11 acciones (0=Nada, 1-4=WASD, 5-8=Flechas, 9=Shift/Bomba, 10=Espacio/Objeto)
         self.action_space = spaces.Discrete(11)
         self.observation_space = spaces.Box(
             low=0, high=255, shape=(84, 84, 1), dtype=np.uint8
@@ -20,16 +19,13 @@ class IsaacEnv(gym.Env):
         self.keyboard = Controller()
         self.sfx = mss()
         
-        # Coordenadas de captura
         self.monitor = {"top": 100, "left": 100, "width": 800, "height": 600}
         self.health_crop = {"top": 120, "left": 120, "width": 250, "height": 80}
         self.hud_crop = {"top": 180, "left": 75, "width": 150, "height": 120}
         self.boss_hp_crop = {"top": 620, "left": 300, "width": 400, "height": 50}
         
-        # Área del centro de la habitación (donde ocurre el combate activo)
         self.combat_crop = {"top": 250, "left": 250, "width": 500, "height": 350}
 
-        # Cargar plantillas de puertas especiales
         self.treasure_templates = self._load_templates(["treasure_open.png", "treasure_closed.png"])
         self.shop_templates = self._load_templates(["shop_open.png", "shop_closed.png"])
         self.boss_templates = self._load_templates(["boss_open.png", "boss_closed.png"])
@@ -157,7 +153,6 @@ class IsaacEnv(gym.Env):
         reward = 0.0
         terminated = False
 
-        # 1. Movimiento básico y prevención de inactividad
         frame_diff = cv2.absdiff(self.previous_frame, raw_gray)
         movement_score = np.sum(frame_diff) / 255.0
 
@@ -166,26 +161,21 @@ class IsaacEnv(gym.Env):
         else:
             reward += 0.05
 
-        # 2. Recompensa por Dañar o Matar Enemigos Comunes
-        # Mide la actividad visual rápida en el centro de la habitación
+        
         combat_diff = cv2.absdiff(self.previous_combat_frame, current_combat)
         combat_score = np.sum(combat_diff) / 255.0
 
-        # Si disparó/atacó en este step (acciones 5 a 8 son las flechas)
         is_shooting = action in [5, 6, 7, 8]
 
-        # Si hay cambio en el área de combate, está disparando y NO recibió daño
         if current_health >= self.previous_health and is_shooting:
             if combat_score > 300:  # Muerte/desaparición de enemigo o salpicadura de sangre
                 reward += 15.0
             elif combat_score > 100:  # Impacto de lágrima sobre enemigo
                 reward += 3.0
 
-        # 3. Curación
         if current_health > (self.previous_health + 15):
             reward += 12.0
 
-        # 4. Detección de Puertas Especiales
         if self.treasure_cooldown > 0:
             self.treasure_cooldown -= 1
         elif self._match_templates(raw_gray, self.treasure_templates):
@@ -204,7 +194,6 @@ class IsaacEnv(gym.Env):
             reward += 20.0
             self.boss_cooldown = 40
 
-        # 5. Monitoreo del combate con el Jefe (+50.0 por derrotarlo)
         boss_hp_pixels = self._get_boss_hp_pixels()
         if boss_hp_pixels > 200:
             self.boss_active = True
@@ -212,14 +201,12 @@ class IsaacEnv(gym.Env):
             reward += 50.0
             self.boss_active = False
 
-        # 6. Ítems recopilados en el HUD
         hud_diff = cv2.absdiff(self.previous_hud_frame, current_hud)
         hud_change_score = np.sum(hud_diff) / 255.0
 
         if hud_change_score > 80 and current_health >= self.previous_health:
             reward += 8.0
 
-        # 7. Penalización por daño y Muerte
         if current_health < (self.previous_health - 30):
             reward = -10.0
             

@@ -4,7 +4,6 @@ from mss import mss
 
 sfx = mss()
 
-# Recuadro ajustado para abarcar los contadores del HUD (debajo de la vida)
 hud_crop = {"top": 180, "left": 75, "width": 150, "height": 120}
 
 screenshot = sfx.grab(hud_crop)

@@ -3,11 +3,9 @@ import time
 from stable_baselines3 import PPO
 from isaac_env import IsaacEnv
 
-# Nombres de los archivos de modelo
 MODEL_PATH = "isaac_ppo_model.zip"
 INTERRUPTED_MODEL_PATH = "isaac_ppo_model_interrumpido.zip"
 
-# Determinar cuál modelo cargar
 file_to_load = None
 if os.path.exists(MODEL_PATH):
     file_to_load = "isaac_ppo_model"

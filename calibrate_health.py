@@ -11,11 +11,9 @@ print("Capturando zona de salud...")
 screenshot = sfx.grab(health_crop)
 img = np.array(screenshot)
 
-# Convertir de BGRA a BGR y luego a HSV para detectar tonos rojos de corazones
 bgr_img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
 hsv_img = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2HSV)
 
-# Rangos de color rojo en HSV
 lower_red1 = np.array([0, 70, 50])
 upper_red1 = np.array([10, 255, 255])
 lower_red2 = np.array([170, 70, 50])
@@ -25,7 +23,6 @@ mask1 = cv2.inRange(hsv_img, lower_red1, upper_red1)
 mask2 = cv2.inRange(hsv_img, lower_red2, upper_red2)
 red_mask = cv2.bitwise_or(mask1, mask2)
 
-# Contar píxeles rojos detectados
 red_pixels = cv2.countNonZero(red_mask)
 
 cv2.imwrite("health_crop_debug.png", bgr_img)
