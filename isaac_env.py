@@ -1,13 +1,17 @@
-import os
-import time
-import cv2
 import gymnasium as gym
 from gymnasium import spaces
 import numpy as np
-from mss import mss
-from pynput.keyboard import Controller, Key
+import cv2
+import mss
+import pydirectinput
+import time
+import os
+
+pydirectinput.PAUSE = 0.0
 
 class IsaacEnv(gym.Env):
+    metadata = {'render_modes': ['human']}
+
     def __init__(self):
         super(IsaacEnv, self).__init__()
 
@@ -16,212 +20,127 @@ class IsaacEnv(gym.Env):
             low=0, high=255, shape=(84, 84, 1), dtype=np.uint8
         )
 
-        self.keyboard = Controller()
-        self.sfx = mss()
-        
+        self.sct = mss.mss()
         self.monitor = {"top": 100, "left": 100, "width": 800, "height": 600}
-        self.health_crop = {"top": 120, "left": 120, "width": 250, "height": 80}
-        self.hud_crop = {"top": 180, "left": 75, "width": 150, "height": 120}
-        self.boss_hp_crop = {"top": 620, "left": 300, "width": 400, "height": 50}
         
-        self.combat_crop = {"top": 250, "left": 250, "width": 500, "height": 350}
-
-        self.treasure_templates = self._load_templates(["treasure_open.png", "treasure_closed.png"])
-        self.shop_templates = self._load_templates(["shop_open.png", "shop_closed.png"])
-        self.boss_templates = self._load_templates(["boss_open.png", "boss_closed.png"])
-
-        self.key_map = {
-            1: 'w', 2: 's', 3: 'a', 4: 'd',
-            5: Key.up, 6: Key.down, 7: Key.left, 8: Key.right,
-            9: 'e',
-            10: Key.space
-        }
-        self.current_key = None
-        self.previous_health = 0
-        self.previous_hud_frame = None
         self.previous_frame = None
-        self.previous_combat_frame = None
+        self.previous_health_pixels = 0
+        self.room_timer = 0
         
-        self.treasure_cooldown = 0
-        self.shop_cooldown = 0
-        self.boss_cooldown = 0
-        self.boss_active = False
+        self.damage_cooldown = 0 
 
-    def _load_templates(self, file_list):
-        templates = []
-        for img_name in file_list:
-            path = os.path.join("images", img_name)
-            if os.path.exists(path):
-                tmpl = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
-                if tmpl is not None:
-                    templates.append(tmpl)
-        return templates
+        self.dataset_dir = os.path.join(os.getcwd(), "dataset_salas")
+        if not os.path.exists(self.dataset_dir):
+            os.makedirs(self.dataset_dir)
+        self.img_counter = 0
 
-    def _get_observation(self, raw_gray=False):
-        screenshot = self.sfx.grab(self.monitor)
-        img = np.array(screenshot)
-        gray = cv2.cvtColor(img, cv2.COLOR_BGRA2GRAY)
-        if raw_gray:
-            return gray
+    def _get_full_frame(self):
+        sct_img = self.sct.grab(self.monitor)
+        return np.array(sct_img)
+
+    def _get_screen(self, frame):
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGRA2GRAY)
         resized = cv2.resize(gray, (84, 84), interpolation=cv2.INTER_AREA)
         return np.expand_dims(resized, axis=-1)
 
-    def _get_combat_frame(self):
-        screenshot = self.sfx.grab(self.combat_crop)
-        img = np.array(screenshot)
-        gray = cv2.cvtColor(img, cv2.COLOR_BGRA2GRAY)
-        return cv2.resize(gray, (100, 70), interpolation=cv2.INTER_AREA)
+    def _get_health_level(self, frame):
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+        hsv = cv2.cvtColor(hsv, cv2.COLOR_BGR2HSV)
+        hearts_roi = hsv[10:70, 10:180]
+        
+        lower_red1 = np.array([0, 100, 100])
+        upper_red1 = np.array([10, 255, 255])
+        lower_red2 = np.array([160, 100, 100])
+        upper_red2 = np.array([180, 255, 255])
+        
+        mask1 = cv2.inRange(hearts_roi, lower_red1, upper_red1)
+        mask2 = cv2.inRange(hearts_roi, lower_red2, upper_red2)
+        red_mask = mask1 + mask2
+        
+        return cv2.countNonZero(red_mask)
 
-    def _match_templates(self, gray_screen, templates, threshold=0.75):
-        if not templates:
-            return False
-        for tmpl in templates:
-            res = cv2.matchTemplate(gray_screen, tmpl, cv2.TM_CCOEFF_NORMED)
-            if np.max(res) >= threshold:
-                return True
-        return False
-
-    def _get_health_pixels(self):
-        screenshot = self.sfx.grab(self.health_crop)
-        img = np.array(screenshot)
-        bgr = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
-        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-
-        lower_red1, upper_red1 = np.array([0, 100, 100]), np.array([10, 255, 255])
-        lower_red2, upper_red2 = np.array([160, 100, 100]), np.array([180, 255, 255])
-
-        mask1 = cv2.inRange(hsv, lower_red1, upper_red1)
-        mask2 = cv2.inRange(hsv, lower_red2, upper_red2)
-        return cv2.countNonZero(cv2.bitwise_or(mask1, mask2))
-
-    def _get_boss_hp_pixels(self):
-        screenshot = self.sfx.grab(self.boss_hp_crop)
-        img = np.array(screenshot)
-        gray = cv2.cvtColor(img, cv2.COLOR_BGRA2GRAY)
-        _, thresh = cv2.threshold(gray, 50, 255, cv2.THRESH_BINARY)
-        return cv2.countNonZero(thresh)
-
-    def _get_hud_frame(self):
-        screenshot = self.sfx.grab(self.hud_crop)
-        img = np.array(screenshot)
-        gray = cv2.cvtColor(img, cv2.COLOR_BGRA2GRAY)
-        return cv2.resize(gray, (50, 50), interpolation=cv2.INTER_AREA)
+    def _is_game_over(self, frame):
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGRA2GRAY)
+        return np.mean(gray) < 8
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
-        if self.current_key:
-            self.keyboard.release(self.current_key)
-            self.current_key = None
-            
-        time.sleep(0.5)
-        self.previous_health = self._get_health_pixels()
-        self.previous_hud_frame = self._get_hud_frame()
-        self.previous_frame = self._get_observation(raw_gray=True)
-        self.previous_combat_frame = self._get_combat_frame()
-        
-        self.treasure_cooldown = 0
-        self.shop_cooldown = 0
-        self.boss_cooldown = 0
-        self.boss_active = False
-        
-        obs = self._get_observation()
-        return obs, {}
+        full_frame = self._get_full_frame()
+        self.previous_frame = self._get_screen(full_frame)
+        self.previous_health_pixels = self._get_health_level(full_frame)
+        self.room_timer = 0
+        self.damage_cooldown = 0
+        return self.previous_frame, {}
 
     def step(self, action):
-        if isinstance(action, np.ndarray):
-            action = int(action.item())
+        key_to_press = None
+        if action == 1: key_to_press = 'w'
+        elif action == 2: key_to_press = 's'
+        elif action == 3: key_to_press = 'a'
+        elif action == 4: key_to_press = 'd'
+        elif action == 5: key_to_press = 'up'
+        elif action == 6: key_to_press = 'down'
+        elif action == 7: key_to_press = 'left'
+        elif action == 8: key_to_press = 'right'
+        elif action == 9: key_to_press = 'e'
+        elif action == 10: key_to_press = 'space'
+
+        if key_to_press:
+            pydirectinput.keyDown(key_to_press)
+            time.sleep(0.04)
+            pydirectinput.keyUp(key_to_press)
         else:
-            action = int(action)
+            time.sleep(0.04)
 
-        if self.current_key:
-            self.keyboard.release(self.current_key)
-            self.current_key = None
+        full_frame = self._get_full_frame()
+        current_frame = self._get_screen(full_frame)
+        current_health = self._get_health_level(full_frame)
 
-        if action in self.key_map:
-            self.current_key = self.key_map[action]
-            self.keyboard.press(self.current_key)
-
-        time.sleep(0.05)
-        
-        raw_gray = self._get_observation(raw_gray=True)
-        current_combat = self._get_combat_frame()
-        obs = np.expand_dims(cv2.resize(raw_gray, (84, 84), interpolation=cv2.INTER_AREA), axis=-1)
-        
-        current_health = self._get_health_pixels()
-        current_hud = self._get_hud_frame()
-
-        reward = 0.0
+        reward = 0.01
         terminated = False
+        event_msg = None
 
-        frame_diff = cv2.absdiff(self.previous_frame, raw_gray)
-        movement_score = np.sum(frame_diff) / 255.0
+        if self.damage_cooldown > 0:
+            self.damage_cooldown -= 1
 
-        if movement_score < 50:
-            reward -= 0.5
-        else:
-            reward += 0.05
+        if self.damage_cooldown == 0 and current_health < (self.previous_health_pixels - 150):
+            reward -= 5.0
+            event_msg = "Daño recibido (-5.0)"
+            self.damage_cooldown = 25  
 
-        
-        combat_diff = cv2.absdiff(self.previous_combat_frame, current_combat)
-        combat_score = np.sum(combat_diff) / 255.0
-
-        is_shooting = action in [5, 6, 7, 8]
-
-        if current_health >= self.previous_health and is_shooting:
-            if combat_score > 300:  # Muerte/desaparición de enemigo o salpicadura de sangre
-                reward += 15.0
-            elif combat_score > 100:  # Impacto de lágrima sobre enemigo
-                reward += 3.0
-
-        if current_health > (self.previous_health + 15):
-            reward += 12.0
-
-        if self.treasure_cooldown > 0:
-            self.treasure_cooldown -= 1
-        elif self._match_templates(raw_gray, self.treasure_templates):
-            reward += 15.0
-            self.treasure_cooldown = 40
-
-        if self.shop_cooldown > 0:
-            self.shop_cooldown -= 1
-        elif self._match_templates(raw_gray, self.shop_templates):
-            reward += 10.0
-            self.shop_cooldown = 40
-
-        if self.boss_cooldown > 0:
-            self.boss_cooldown -= 1
-        elif self._match_templates(raw_gray, self.boss_templates):
-            reward += 20.0
-            self.boss_cooldown = 40
-
-        boss_hp_pixels = self._get_boss_hp_pixels()
-        if boss_hp_pixels > 200:
-            self.boss_active = True
-        elif self.boss_active and boss_hp_pixels < 50:
-            reward += 50.0
-            self.boss_active = False
-
-        hud_diff = cv2.absdiff(self.previous_hud_frame, current_hud)
-        hud_change_score = np.sum(hud_diff) / 255.0
-
-        if hud_change_score > 80 and current_health >= self.previous_health:
-            reward += 8.0
-
-        if current_health < (self.previous_health - 30):
-            reward = -10.0
-            
-        if current_health < 20:
-            reward = -50.0
+        if self._is_game_over(full_frame):
+            reward -= 15.0
             terminated = True
+            event_msg = "Jugador muerto (-15.0)"
 
-        self.previous_health = current_health
-        self.previous_hud_frame = current_hud
-        self.previous_frame = raw_gray
-        self.previous_combat_frame = current_combat
+        diff = cv2.absdiff(current_frame, self.previous_frame)
+        movement_score = np.sum(diff) / 255.0
 
-        return obs, reward, terminated, False, {}
+        if movement_score > 2500:
+            reward += 3.0
+            self.room_timer = 0
+            event_msg = "Nueva sala (+3.0)"
+
+            self.img_counter += 1
+            filename = os.path.join(self.dataset_dir, f"sala_{self.img_counter:04d}.png")
+            cv2.imwrite(filename, cv2.cvtColor(full_frame, cv2.COLOR_BGRA2BGR))
+
+        elif movement_score < 100:
+            self.room_timer += 1
+        else:
+            self.room_timer = max(0, self.room_timer - 1)
+
+        if self.room_timer > 300:
+            reward -= 0.5
+        if self.room_timer > 600:
+            reward -= 2.0
+
+        self.previous_frame = current_frame
+        if self.damage_cooldown == 0:
+            self.previous_health_pixels = current_health
+
+        info = {"event": event_msg} if event_msg else {}
+        return current_frame, reward, terminated, False, info
 
     def close(self):
-        if self.current_key:
-            self.keyboard.release(self.current_key)
-        self.sfx.close()
+        cv2.destroyAllWindows()
